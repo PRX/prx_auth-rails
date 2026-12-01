@@ -117,7 +117,7 @@ module PrxAuth::Rails
     end
 
     def valid_nonce?
-      id_claims["nonce"].present? && id_claims["nonce"] == fetch_nonce
+      fetch_nonce.present? && id_claims["nonce"] == fetch_nonce
     end
 
     def users_match?

@@ -289,6 +289,20 @@ module PrxAuth::Rails
       assert_not_requested(:get, "https://id.prx.test/api/v1/certs")
     end
 
+    test "create rejects requests without a session nonce without fetching certs" do
+      key, _cert = generate_key_and_cert
+
+      id_jwt = signed_jwt(valid_id_claims, key)
+      access_jwt = signed_jwt(valid_access_claims, key)
+
+      post :create, params: {id_token: id_jwt, access_token: access_jwt}
+
+      assert_nil session[@jwt_key]
+      assert_equal "302", response.code
+      assert_match(/auth_error\?error=unknown_error/, response.location)
+      assert_not_requested(:get, "https://id.prx.test/api/v1/certs")
+    end
+
     test "create rejects malformed token strings" do
       session[@nonce_session_key] = "123"
       post :create, params: {id_token: "not-a-jwt", access_token: "also-not-a-jwt"}
