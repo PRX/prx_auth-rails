@@ -336,6 +336,34 @@ module PrxAuth::Rails
       assert_match(/auth_error\?error=unknown_error/, response.location)
     end
 
+    test "create logs a warning when the token issuer does not match" do
+      key, _cert = generate_key_and_cert
+      log = StringIO.new
+      @controller.logger = ActiveSupport::Logger.new(log)
+
+      jwt = signed_jwt(valid_id_claims("iss" => "evil.example.com"), key)
+
+      session[@nonce_session_key] = "123"
+      post :create, params: {id_token: jwt, access_token: jwt}
+
+      assert_match(/PrxAuth token rejected: issuer mismatch/, log.string)
+    end
+
+    test "create logs a warning when the token signature is invalid" do
+      _trusted_key, trusted_cert = generate_key_and_cert
+      untrusted_key, _untrusted_cert = generate_key_and_cert
+      stub_id_certs(trusted_cert)
+      log = StringIO.new
+      @controller.logger = ActiveSupport::Logger.new(log)
+
+      jwt = signed_jwt(valid_id_claims, untrusted_key)
+
+      session[@nonce_session_key] = "123"
+      post :create, params: {id_token: jwt, access_token: jwt}
+
+      assert_match(/PrxAuth token rejected: invalid signature or expired/, log.string)
+    end
+
     private
 
     def generate_key_and_cert
