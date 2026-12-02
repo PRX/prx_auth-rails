@@ -132,7 +132,8 @@ module PrxAuth::Rails
       else
         {}.with_indifferent_access
       end
-    rescue JSON::JWT::Exception, JSON::ParserError, ArgumentError
+    rescue JSON::JWT::Exception, JSON::ParserError, ArgumentError => e
+      logger.warn("PrxAuth token validation failed: #{e.class}: #{e.message}")
       {}.with_indifferent_access
     end
 

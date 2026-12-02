@@ -319,6 +319,23 @@ module PrxAuth::Rails
       assert_match(/auth_error\?error=unknown_error/, response.location)
     end
 
+    test "create logs a warning when token decoding raises" do
+      _key, cert = generate_key_and_cert
+      stub_id_certs(cert)
+      log = StringIO.new
+      @controller.logger = ActiveSupport::Logger.new(log)
+
+      header = Base64.urlsafe_encode64({"alg" => "ES256"}.to_json, padding: false)
+      payload = Base64.urlsafe_encode64(valid_id_claims.to_json, padding: false)
+      bad_sig_jwt = [header, payload, "abc"].join(".")
+
+      session[@nonce_session_key] = "123"
+      post :create, params: {id_token: bad_sig_jwt, access_token: bad_sig_jwt}
+
+      assert_match(/PrxAuth token validation failed: JSON::JWT::InvalidFormat/, log.string)
+      assert_match(/auth_error\?error=unknown_error/, response.location)
+    end
+
     private
 
     def generate_key_and_cert
