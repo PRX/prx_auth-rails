@@ -127,9 +127,11 @@ module PrxAuth::Rails
     def validate_token(token)
       @prx_auth_cert ||= Rack::PrxAuth::Certificate.new("https://#{id_host}/api/v1/certs")
       auth_validator = Rack::PrxAuth::AuthValidator.new(token, @prx_auth_cert, id_host)
-      return {}.with_indifferent_access unless auth_validator.token_issuer_matches? && auth_validator.valid?
-
-      auth_validator.claims.with_indifferent_access
+      if auth_validator.token_issuer_matches? && auth_validator.valid?
+        auth_validator.claims.with_indifferent_access
+      else
+        {}.with_indifferent_access
+      end
     rescue JSON::JWT::Exception, JSON::ParserError, ArgumentError
       {}.with_indifferent_access
     end
