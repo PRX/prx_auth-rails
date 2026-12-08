@@ -117,7 +117,7 @@ module PrxAuth::Rails
     end
 
     def valid_nonce?
-      id_claims["nonce"].present? && id_claims["nonce"] == fetch_nonce
+      fetch_nonce.present? && id_claims["nonce"] == fetch_nonce
     end
 
     def users_match?
@@ -125,9 +125,19 @@ module PrxAuth::Rails
     end
 
     def validate_token(token)
-      prx_auth_cert = Rack::PrxAuth::Certificate.new("https://#{id_host}/api/v1/certs")
-      auth_validator = Rack::PrxAuth::AuthValidator.new(token, prx_auth_cert, id_host)
-      auth_validator.claims.with_indifferent_access
+      @prx_auth_cert ||= Rack::PrxAuth::Certificate.new("https://#{id_host}/api/v1/certs")
+      auth_validator = Rack::PrxAuth::AuthValidator.new(token, @prx_auth_cert, id_host)
+      issuer_matches = auth_validator.token_issuer_matches?
+      if issuer_matches && auth_validator.valid?
+        auth_validator.claims.with_indifferent_access
+      else
+        reason = issuer_matches ? "invalid signature or expired" : "issuer mismatch"
+        logger.warn("PrxAuth token rejected: #{reason}")
+        {}.with_indifferent_access
+      end
+    rescue JSON::JWT::Exception, JSON::ParserError, ArgumentError => e
+      logger.warn("PrxAuth token validation failed: #{e.class}: #{e.message}")
+      {}.with_indifferent_access
     end
 
     def id_host

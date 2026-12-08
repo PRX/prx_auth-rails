@@ -169,5 +169,244 @@ module PrxAuth::Rails
         assert_includes response.location, new_sessions_path
       end
     end
+
+    test "create signs in with cryptographically valid tokens" do
+      key, cert = generate_key_and_cert
+      stub_id_certs(cert)
+
+      id_jwt = signed_jwt(valid_id_claims, key)
+      access_jwt = signed_jwt(valid_access_claims, key)
+
+      session[@nonce_session_key] = "123"
+      post :create, params: {id_token: id_jwt, access_token: access_jwt}
+
+      assert_equal access_jwt, session[@jwt_key]
+      assert_nil session[@nonce_session_key]
+      assert_equal "302", response.code
+      assert_match(/after-sign-in-path/, response.location)
+      assert_requested(:get, "https://id.prx.test/api/v1/certs", times: 1)
+    end
+
+    test "create rejects tokens signed with an untrusted key" do
+      _trusted_key, trusted_cert = generate_key_and_cert
+      untrusted_key, _untrusted_cert = generate_key_and_cert
+      stub_id_certs(trusted_cert)
+
+      id_jwt = signed_jwt(valid_id_claims, untrusted_key)
+      access_jwt = signed_jwt(valid_access_claims("aur" => {"*" => "test_app:read-private"}), untrusted_key)
+
+      session[@nonce_session_key] = "123"
+      post :create, params: {id_token: id_jwt, access_token: access_jwt}
+
+      assert_nil session[@jwt_key]
+      assert_nil session[@nonce_session_key]
+      assert_equal "302", response.code
+      assert_match(/auth_error\?error=unknown_error/, response.location)
+    end
+
+    test "create rejects a forged access_token even with a valid id_token" do
+      trusted_key, trusted_cert = generate_key_and_cert
+      untrusted_key, _untrusted_cert = generate_key_and_cert
+      stub_id_certs(trusted_cert)
+
+      id_jwt = signed_jwt(valid_id_claims, trusted_key)
+      forged_access_jwt = signed_jwt(valid_access_claims("aur" => {"*" => "test_app:read-private"}), untrusted_key)
+
+      session[@nonce_session_key] = "123"
+      post :create, params: {id_token: id_jwt, access_token: forged_access_jwt}
+
+      assert_nil session[@jwt_key]
+      assert_equal "302", response.code
+      assert_match(/auth_error\?error=unknown_error/, response.location)
+    end
+
+    test "create rejects unsigned alg none tokens" do
+      _key, cert = generate_key_and_cert
+      stub_id_certs(cert)
+
+      unsigned_id_jwt = JSON::JWT.new(valid_id_claims).to_s
+      unsigned_access_jwt = JSON::JWT.new(valid_access_claims).to_s
+
+      session[@nonce_session_key] = "123"
+      post :create, params: {id_token: unsigned_id_jwt, access_token: unsigned_access_jwt}
+
+      assert_nil session[@jwt_key]
+      assert_equal "302", response.code
+      assert_match(/auth_error\?error=unknown_error/, response.location)
+    end
+
+    test "create rejects tampered token payloads" do
+      key, cert = generate_key_and_cert
+      stub_id_certs(cert)
+
+      id_jwt = signed_jwt(valid_id_claims, key)
+      access_jwt = signed_jwt(valid_access_claims, key)
+
+      header, _payload, sig = access_jwt.split(".")
+      tampered_payload = Base64.urlsafe_encode64(
+        valid_access_claims("aur" => {"*" => "test_app:read-private"}).to_json,
+        padding: false
+      )
+      tampered_access_jwt = [header, tampered_payload, sig].join(".")
+
+      session[@nonce_session_key] = "123"
+      post :create, params: {id_token: id_jwt, access_token: tampered_access_jwt}
+
+      assert_nil session[@jwt_key]
+      assert_equal "302", response.code
+      assert_match(/auth_error\?error=unknown_error/, response.location)
+    end
+
+    test "create rejects expired tokens" do
+      key, cert = generate_key_and_cert
+      stub_id_certs(cert)
+
+      issued_time = Time.now.to_i - 3600
+      expired_time = Time.now.to_i - 120
+      id_jwt = signed_jwt(valid_id_claims("iat" => issued_time, "exp" => expired_time), key)
+      access_jwt = signed_jwt(valid_access_claims("iat" => issued_time, "exp" => expired_time), key)
+
+      session[@nonce_session_key] = "123"
+      post :create, params: {id_token: id_jwt, access_token: access_jwt}
+
+      assert_nil session[@jwt_key]
+      assert_equal "302", response.code
+      assert_match(/auth_error\?error=unknown_error/, response.location)
+    end
+
+    test "create rejects tokens with wrong issuer without fetching certs" do
+      key, _cert = generate_key_and_cert
+
+      id_jwt = signed_jwt(valid_id_claims("iss" => "evil.example.com"), key)
+      access_jwt = signed_jwt(valid_access_claims("iss" => "evil.example.com"), key)
+
+      session[@nonce_session_key] = "123"
+      post :create, params: {id_token: id_jwt, access_token: access_jwt}
+
+      assert_nil session[@jwt_key]
+      assert_equal "302", response.code
+      assert_match(/auth_error\?error=unknown_error/, response.location)
+      assert_not_requested(:get, "https://id.prx.test/api/v1/certs")
+    end
+
+    test "create rejects requests without a session nonce without fetching certs" do
+      key, _cert = generate_key_and_cert
+
+      id_jwt = signed_jwt(valid_id_claims, key)
+      access_jwt = signed_jwt(valid_access_claims, key)
+
+      post :create, params: {id_token: id_jwt, access_token: access_jwt}
+
+      assert_nil session[@jwt_key]
+      assert_equal "302", response.code
+      assert_match(/auth_error\?error=unknown_error/, response.location)
+      assert_not_requested(:get, "https://id.prx.test/api/v1/certs")
+    end
+
+    test "create rejects malformed token strings" do
+      session[@nonce_session_key] = "123"
+      post :create, params: {id_token: "not-a-jwt", access_token: "also-not-a-jwt"}
+
+      assert_nil session[@jwt_key]
+      assert_equal "302", response.code
+      assert_match(/auth_error\?error=unknown_error/, response.location)
+
+      session[@nonce_session_key] = "123"
+      post :create, params: {id_token: "!!!.@@@.###", access_token: "a.b.c"}
+
+      assert_nil session[@jwt_key]
+      assert_equal "302", response.code
+      assert_match(/auth_error\?error=unknown_error/, response.location)
+    end
+
+    test "create logs a warning when token decoding raises" do
+      _key, cert = generate_key_and_cert
+      stub_id_certs(cert)
+      log = StringIO.new
+      @controller.logger = ActiveSupport::Logger.new(log)
+
+      header = Base64.urlsafe_encode64({"alg" => "ES256"}.to_json, padding: false)
+      payload = Base64.urlsafe_encode64(valid_id_claims.to_json, padding: false)
+      bad_sig_jwt = [header, payload, "abc"].join(".")
+
+      session[@nonce_session_key] = "123"
+      post :create, params: {id_token: bad_sig_jwt, access_token: bad_sig_jwt}
+
+      assert_match(/PrxAuth token validation failed: JSON::JWT::InvalidFormat/, log.string)
+      assert_match(/auth_error\?error=unknown_error/, response.location)
+    end
+
+    test "create logs a warning when the token issuer does not match" do
+      key, _cert = generate_key_and_cert
+      log = StringIO.new
+      @controller.logger = ActiveSupport::Logger.new(log)
+
+      jwt = signed_jwt(valid_id_claims("iss" => "evil.example.com"), key)
+
+      session[@nonce_session_key] = "123"
+      post :create, params: {id_token: jwt, access_token: jwt}
+
+      assert_match(/PrxAuth token rejected: issuer mismatch/, log.string)
+    end
+
+    test "create logs a warning when the token signature is invalid" do
+      _trusted_key, trusted_cert = generate_key_and_cert
+      untrusted_key, _untrusted_cert = generate_key_and_cert
+      stub_id_certs(trusted_cert)
+      log = StringIO.new
+      @controller.logger = ActiveSupport::Logger.new(log)
+
+      jwt = signed_jwt(valid_id_claims, untrusted_key)
+
+      session[@nonce_session_key] = "123"
+      post :create, params: {id_token: jwt, access_token: jwt}
+
+      assert_match(/PrxAuth token rejected: invalid signature or expired/, log.string)
+    end
+
+    private
+
+    def generate_key_and_cert
+      key = OpenSSL::PKey::EC.generate("prime256v1")
+      cert = OpenSSL::X509::Certificate.new
+      cert.version = 2
+      cert.serial = 1
+      cert.subject = OpenSSL::X509::Name.parse("/CN=id.prx.test")
+      cert.issuer = cert.subject
+      cert.public_key = key
+      cert.not_before = Time.now - 60
+      cert.not_after = Time.now + 3600
+      cert.sign(key, OpenSSL::Digest.new("SHA256"))
+      [key, cert]
+    end
+
+    def stub_id_certs(cert)
+      stub_request(:get, "https://id.prx.test/api/v1/certs")
+        .to_return(status: 200, body: JSON.generate({"certificates" => {"key1" => cert.to_pem}}))
+    end
+
+    def signed_jwt(claims, key)
+      JSON::JWT.new(claims).sign(key, :ES256).to_s
+    end
+
+    def valid_id_claims(overrides = {})
+      {
+        "iss" => "id.prx.test",
+        "sub" => "1",
+        "nonce" => "123",
+        "iat" => Time.now.to_i,
+        "exp" => Time.now.to_i + 3600
+      }.merge(overrides)
+    end
+
+    def valid_access_claims(overrides = {})
+      {
+        "iss" => "id.prx.test",
+        "sub" => "1",
+        "aur" => {},
+        "iat" => Time.now.to_i,
+        "exp" => Time.now.to_i + 3600
+      }.merge(overrides)
+    end
   end
 end
